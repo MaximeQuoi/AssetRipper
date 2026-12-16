@@ -12,6 +12,12 @@ Unofficial fork of [AssetRipper](https://github.com/AssetRipper/AssetRipper) 2.0
 - Several manual keys can be given, separated by `;`.
 - Environment variables: `ASSETRIPPER_UNITYCN_KEY`, `ASSETRIPPER_UNITYCN_KEYFILE`.
 
+## Folders for bundled assets (new in 2.0.0-unitycn.9)
+
+- With *Bundled assets export mode: Direct export*, assets whose bundle gives no project path no longer land at the root of `Assets`:
+  - container keys that are bare addresses (`ui_shop` instead of `Assets/.../ui_shop.prefab`) go to folders built from the bundle name, with `@` as a separator and the part before `+` dropped: `ota+texture@alliance_fleet@sp_bg_guild` gives `Assets/AssetBundles/texture/alliance_fleet/...`, `ui_shop` gives `Assets/AssetBundles/ui/ui_shop.prefab`;
+  - assets missing from the container (materials, atlas textures, meshes...) go next to the assets the bundle lists, in a folder per class, instead of `Material/`, `Texture2D/` or `Sprite/` at the root.
+
 ## No more "Too many open files" on Linux and macOS (new in 2.0.0-unitycn.8)
 
 - Game files are read through a **pool of at most 128 file handles**: a file is reopened on demand instead of staying open until the end of the export. The data of an uncompressed bundle used to keep its file open, one handle per bundle, which exceeded the Linux limit with large games (the full test game, 14,000 bundles, now loads with a hard limit of 512 open files).
