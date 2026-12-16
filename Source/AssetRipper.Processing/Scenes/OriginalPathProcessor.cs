@@ -62,6 +62,101 @@ public sealed class OriginalPathProcessor : IAssetProcessor
 				asset.OriginalDirectory ??= Path.Join(AssetBundleFullPath, BundleName, asset.ClassName);
 			}
 		}
+
+		if (bundledAssetsExportMode is BundledAssetsExportMode.DirectExport)
+		{
+			PlaceUnlistedBundleAssets(gameData);
+		}
+	}
+
+	/// <summary>
+	/// In direct export, assets missing from the bundle container (materials, atlas textures, meshes...) would land in
+	/// a folder per class at the project root. Put them next to the assets the container lists, or in the bundle folder.
+	/// </summary>
+	private static void PlaceUnlistedBundleAssets(GameData gameData)
+	{
+		foreach (IAssetBundle assetBundle in gameData.GameBundle.FetchAssets().OfType<IAssetBundle>().ToList())
+		{
+			if (assetBundle.Collection.Bundle is GameBundle)
+			{
+				continue;
+			}
+
+			IReadOnlyList<AssetCollection> collections = assetBundle.Collection.Bundle.Collections;
+			string? commonDirectory = null;
+			foreach (AssetCollection collection in collections)
+			{
+				foreach (IUnityObjectBase asset in collection)
+				{
+					if (asset.OriginalDirectory is { } directory)
+					{
+						commonDirectory = commonDirectory is null ? directory : GetCommonDirectory(commonDirectory, directory);
+					}
+				}
+			}
+
+			// Container paths that are bare keys already sit in folders built from bundle names, shared by many bundles:
+			// give each bundle its own folder there, so the materials of every UI prefab do not end up together.
+			string directoryForUnlisted = commonDirectory is not null
+				&& commonDirectory.Count(c => c is '/' or '\\') >= 2
+				&& !commonDirectory.StartsWith(AssetBundleFullPath, StringComparison.OrdinalIgnoreCase)
+				? commonDirectory
+				: GetBundleFolder(EnsureDoesNotEndWithBundleExtension(assetBundle.GetAssetBundleName()), false);
+
+			foreach (AssetCollection collection in collections)
+			{
+				if (collection.IsScene)
+				{
+					continue;
+				}
+				foreach (IUnityObjectBase asset in collection)
+				{
+					if (asset.OriginalPath is null && asset is not IAssetBundle)
+					{
+						asset.OriginalDirectory = Path.Join(directoryForUnlisted, asset.ClassName);
+					}
+				}
+			}
+		}
+	}
+
+	private static string GetCommonDirectory(string first, string second)
+	{
+		string[] a = first.Split('/', '\\');
+		string[] b = second.Split('/', '\\');
+		int count = 0;
+		while (count < a.Length && count < b.Length && string.Equals(a[count], b[count], StringComparison.OrdinalIgnoreCase))
+		{
+			count++;
+		}
+		return string.Join('/', a, 0, count);
+	}
+
+	/// <summary>
+	/// Turns a bundle name into folders: "ota+ship@shipbody@loyal@models" gives "Assets/AssetBundles/ship/shipbody/loyal/models".
+	/// The part before '+' is a storage group, not a folder. A name without '@' is grouped by its first word: "ui_shop" gives "ui/ui_shop".
+	/// </summary>
+	/// <param name="parentOnly">Return the folder that holds the bundle's own folder.</param>
+	private static string GetBundleFolder(string bundleName, bool parentOnly)
+	{
+		string name = bundleName[(bundleName.LastIndexOf('+') + 1)..];
+		List<string> segments = name.Split('@', '/', '\\')
+			.Select(s => s.Trim('_', ' ', '.'))
+			.Where(s => s.Length > 0)
+			.ToList();
+		if (segments.Count == 1)
+		{
+			int underscore = segments[0].IndexOf('_');
+			if (underscore > 0)
+			{
+				segments.Insert(0, segments[0][..underscore]);
+			}
+		}
+		if (parentOnly && segments.Count > 1)
+		{
+			segments.RemoveAt(segments.Count - 1);
+		}
+		return segments.Count == 0 ? AssetBundleFullPath : $"{AssetBundleFullPath}/{string.Join('/', segments)}";
 	}
 
 	private static void SetOriginalPaths(IResourceManager manager)
@@ -107,6 +202,17 @@ public sealed class OriginalPathProcessor : IAssetProcessor
 		string bundleName = EnsureDoesNotEndWithBundleExtension(bundle.GetAssetBundleName());
 		string bundleDirectory = bundleName + DirectorySeparator;
 		string directory = Path.Join(AssetBundleFullPath, bundleName);
+		// Container keys can be bare addresses ("ui_shop") instead of project paths. Unity gives them no folder,
+		// so direct export would put them at the root: use folders built from the bundle name instead.
+		int bareKeyCount = 0;
+		foreach (AccessPairBase<Utf8String, IAssetInfo> kvp in bundle.Container)
+		{
+			if (kvp.Value.Asset.FileID == 0 && !kvp.Key.String.Contains('/'))
+			{
+				bareKeyCount++;
+			}
+		}
+		string bareKeyDirectory = GetBundleFolder(bundleName, bareKeyCount == 1);
 		foreach (AccessPairBase<Utf8String, IAssetInfo> kvp in bundle.Container)
 		{
 			// skip shared bundle assets, because we need to export them in their bundle directory
@@ -132,7 +238,9 @@ public sealed class OriginalPathProcessor : IAssetProcessor
 			switch (bundledAssetsExportMode)
 			{
 				case BundledAssetsExportMode.DirectExport:
-					asset.OriginalPath = OriginalPathHelper.EnsureStartsWithAssets(assetPath);
+					asset.OriginalPath = assetPath.Contains('/')
+						? OriginalPathHelper.EnsureStartsWithAssets(assetPath)
+						: Path.Join(bareKeyDirectory, assetPath);
 					break;
 				case BundledAssetsExportMode.GroupByBundleName:
 					if (assetPath.StartsWith(AssetsDirectory, StringComparison.OrdinalIgnoreCase))
