@@ -22,6 +22,7 @@ public sealed class OriginalPathProcessor : IAssetProcessor
 	private const string AssetsKeyword = "Assets";
 
 	private readonly BundledAssetsExportMode bundledAssetsExportMode;
+	private TruncatedNameResolver nameResolver = TruncatedNameResolver.Empty;
 
 	public OriginalPathProcessor(BundledAssetsExportMode bundledAssetsExportMode)
 	{
@@ -31,6 +32,10 @@ public sealed class OriginalPathProcessor : IAssetProcessor
 	public void Process(GameData gameData)
 	{
 		Dictionary<AssetCollection, (string BundleName, IAssetBundle BundleAsset)> dictionary = [];
+		if (bundledAssetsExportMode is BundledAssetsExportMode.DirectExport)
+		{
+			nameResolver = TruncatedNameResolver.Create(gameData.GameBundle.FetchAssets().OfType<IAssetBundle>());
+		}
 		foreach (IUnityObjectBase asset in gameData.GameBundle.FetchAssets())
 		{
 			switch (asset)
@@ -73,7 +78,7 @@ public sealed class OriginalPathProcessor : IAssetProcessor
 	/// In direct export, assets missing from the bundle container (materials, atlas textures, meshes...) would land in
 	/// a folder per class at the project root. Put them next to the assets the container lists, or in the bundle folder.
 	/// </summary>
-	private static void PlaceUnlistedBundleAssets(GameData gameData)
+	private void PlaceUnlistedBundleAssets(GameData gameData)
 	{
 		foreach (IAssetBundle assetBundle in gameData.GameBundle.FetchAssets().OfType<IAssetBundle>().ToList())
 		{
@@ -137,10 +142,15 @@ public sealed class OriginalPathProcessor : IAssetProcessor
 	/// The part before '+' is a storage group, not a folder. A name without '@' is grouped by its first word: "ui_shop" gives "ui/ui_shop".
 	/// </summary>
 	/// <param name="parentOnly">Return the folder that holds the bundle's own folder.</param>
-	private static string GetBundleFolder(string bundleName, bool parentOnly)
+	private string GetBundleFolder(string bundleName, bool parentOnly)
 	{
 		string name = bundleName[(bundleName.LastIndexOf('+') + 1)..];
-		List<string> segments = name.Split('@', '/', '\\')
+		string[] parts = name.Split('@', '/', '\\');
+		for (int i = 0; i < parts.Length; i++)
+		{
+			parts[i] = nameResolver.Resolve(parts[i]);
+		}
+		List<string> segments = parts
 			.Select(s => s.Trim('_', ' ', '.'))
 			.Where(s => s.Length > 0)
 			.ToList();
@@ -197,7 +207,7 @@ public sealed class OriginalPathProcessor : IAssetProcessor
 	/// </remarks>
 	/// <param name="bundle"></param>
 	/// <exception cref="Exception"></exception>
-	private static void SetOriginalPaths(IAssetBundle bundle, BundledAssetsExportMode bundledAssetsExportMode)
+	private void SetOriginalPaths(IAssetBundle bundle, BundledAssetsExportMode bundledAssetsExportMode)
 	{
 		string bundleName = EnsureDoesNotEndWithBundleExtension(bundle.GetAssetBundleName());
 		string bundleDirectory = bundleName + DirectorySeparator;
@@ -300,6 +310,85 @@ public sealed class OriginalPathProcessor : IAssetProcessor
 			shader.OverrideDirectory ??= shader.OriginalDirectory;
 			shader.OverrideName ??= shader.OriginalName;
 			shader.OverrideExtension ??= shader.OriginalExtension;
+		}
+	}
+	/// <summary>
+	/// Some build tools cut the folder parts of bundle names to their last characters
+	/// ("ota+texture@_alliance_fleet@sp_bg_guild" for the folder "ui_alliance_fleet").
+	/// The full folder name often appears in the container paths of other bundles: use it when exactly one matches.
+	/// </summary>
+	private sealed class TruncatedNameResolver
+	{
+		public static TruncatedNameResolver Empty { get; } = new(0, []);
+
+		private readonly int truncatedLength;
+		private readonly string[] knownNames;
+		private readonly Dictionary<string, string> cache = new(StringComparer.OrdinalIgnoreCase);
+
+		private TruncatedNameResolver(int truncatedLength, string[] knownNames)
+		{
+			this.truncatedLength = truncatedLength;
+			this.knownNames = knownNames;
+		}
+
+		public static TruncatedNameResolver Create(IEnumerable<IAssetBundle> bundles)
+		{
+			HashSet<string> names = new(StringComparer.OrdinalIgnoreCase);
+			Dictionary<int, int> lengthCounts = [];
+			int partCount = 0;
+			foreach (IAssetBundle bundle in bundles)
+			{
+				string bundleName = bundle.GetAssetBundleName();
+				string[] parts = bundleName[(bundleName.LastIndexOf('+') + 1)..].Split('@');
+				for (int i = 0; i < parts.Length - 1; i++)
+				{
+					lengthCounts[parts[i].Length] = lengthCounts.GetValueOrDefault(parts[i].Length) + 1;
+					partCount++;
+				}
+				foreach (AccessPairBase<Utf8String, IAssetInfo> kvp in bundle.Container)
+				{
+					string[] directories = kvp.Key.String.Split('/');
+					for (int i = 0; i < directories.Length - 1; i++)
+					{
+						names.Add(directories[i]);
+					}
+				}
+			}
+
+			// Cut parts all have the same length, the longest one, and there are many of them.
+			int longest = lengthCounts.Count == 0 ? 0 : lengthCounts.Keys.Max();
+			if (longest < 10 || lengthCounts[longest] * 10 < partCount)
+			{
+				return Empty;
+			}
+			return new TruncatedNameResolver(longest, names.Where(n => n.Length > longest).ToArray());
+		}
+
+		public string Resolve(string part)
+		{
+			if (part.Length != truncatedLength || truncatedLength == 0)
+			{
+				return part;
+			}
+			if (!cache.TryGetValue(part, out string? resolved))
+			{
+				string? match = null;
+				foreach (string name in knownNames)
+				{
+					if (name.EndsWith(part, StringComparison.OrdinalIgnoreCase))
+					{
+						if (match is not null && !match.Equals(name, StringComparison.OrdinalIgnoreCase))
+						{
+							match = null;
+							break;
+						}
+						match = name;
+					}
+				}
+				resolved = match ?? part;
+				cache[part] = resolved;
+			}
+			return resolved;
 		}
 	}
 }

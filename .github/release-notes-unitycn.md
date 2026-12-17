@@ -12,6 +12,10 @@ Unofficial fork of [AssetRipper](https://github.com/AssetRipper/AssetRipper) 2.0
 - Several manual keys can be given, separated by `;`.
 - Environment variables: `ASSETRIPPER_UNITYCN_KEY`, `ASSETRIPPER_UNITYCN_KEYFILE`.
 
+## Cut folder names restored (new in 2.0.0-unitycn.10)
+
+- Some games cut each folder part of their bundle names to its last characters (`ota+texture@_alliance_fleet` for the folder `ui_alliance_fleet`). In direct export, such a cut name is replaced by the full folder name when exactly one folder in the container paths of the loaded bundles ends with it (`ary_celebration` becomes `ui_anniversary_celebration`). Names with no match, or several, are kept as they are.
+
 ## Folders for bundled assets (new in 2.0.0-unitycn.9)
 
 - With *Bundled assets export mode: Direct export*, assets whose bundle gives no project path no longer land at the root of `Assets`:
