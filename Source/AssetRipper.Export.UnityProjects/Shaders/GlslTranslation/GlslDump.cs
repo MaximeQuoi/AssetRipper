@@ -21,27 +21,22 @@ internal static class GlslDump
 		{
 			StringBuilder sb = new();
 			ShaderBlob.FirstProgramHex = null;
-			Dictionary<int, byte[]> entries = ShaderBlob.ReadEntries(shader, GPUPlatform.Gles3x);
-			int gles = shader.Platforms.IndexOf((uint)GPUPlatform.Gles3x);
-			sb.Append($"// Shader {shader.ParsedForm.Name}: {entries.Count} GLES3 entries, platforms {string.Join(",", shader.Platforms)}{(ShaderBlob.LastError is null ? "" : " ERROR " + ShaderBlob.LastError)}\n");
+			GPUPlatform platform = GlslShaderTranslator.GetGlesPlatform(shader) ?? GPUPlatform.Gles3x;
+			Dictionary<int, byte[]> entries = ShaderBlob.ReadEntries(shader, platform);
+			sb.Append($"// Shader {shader.ParsedForm.Name}: {entries.Count} {platform} entries, platforms {string.Join(",", shader.Platforms)}{(ShaderBlob.LastError is null ? "" : " ERROR " + ShaderBlob.LastError)}\n");
 			foreach (var subShader in shader.ParsedForm.SubShaders)
 			{
 				foreach (var pass in subShader.Passes)
 				{
 					foreach ((string stage, var program) in new[] { ("vertex", pass.ProgVertex), ("fragment", pass.ProgFragment) })
 					{
-						if (gles < 0 || program.PlayerSubPrograms.Count <= gles)
+						foreach ((int index, IReadOnlyList<string> indexedKeywords) in GlslShaderTranslator.GetSubPrograms(shader, program, platform))
 						{
-							continue;
-						}
-						foreach (var sub in program.PlayerSubPrograms[gles])
-						{
-							int index = (int)sub.BlobIndex;
-							string keywords = string.Join(" ", sub.KeywordIndices.Select(k => k < shader.ParsedForm.KeywordNames.Count ? shader.ParsedForm.KeywordNames[k].String : k.ToString()));
-							sb.Append($"\n//////// pass {pass.State.Name_R} {stage}, blob {index}, type {sub.GpuProgramType}, keywords: {keywords}\n");
-							if (entries.TryGetValue(index, out byte[]? entry))
+							BlobSubProgram? parsed = entries.TryGetValue(index, out byte[]? entry) ? ShaderBlob.TryReadProgram(entry) : null;
+							IReadOnlyList<string> keywords = indexedKeywords.Count > 0 ? indexedKeywords : parsed?.Keywords ?? [];
+							sb.Append($"\n//////// pass {pass.State.Name_R} {stage}, blob {index}, keywords: {string.Join(" ", keywords)}\n");
+							if (entry is not null)
 							{
-								BlobSubProgram? parsed = ShaderBlob.TryReadProgram(entry);
 								sb.Append(parsed is not null ? parsed.CodeText : "// unreadable: " + ShaderBlob.FirstProgramHex).Append('\n');
 							}
 						}

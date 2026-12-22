@@ -79,10 +79,32 @@ internal static partial class GlslToHlsl
 	{
 		string vertexSource = ExtractSection(combinedSource, "VERTEX") ?? throw new TranslationException("no VERTEX section");
 		string fragmentSource = ExtractSection(combinedSource, "FRAGMENT") ?? throw new TranslationException("no FRAGMENT section");
-		Stage vertex = ParseStage(Preprocess(vertexSource), "V_");
-		Stage fragment = ParseStage(Preprocess(fragmentSource), "F_");
-		return Generate(vertex, fragment);
+		vertexSource = Preprocess(vertexSource);
+		fragmentSource = Preprocess(fragmentSource);
+		allowMatrices = Gles2Converter.IsGles2(vertexSource + fragmentSource);
+		try
+		{
+			if (allowMatrices)
+			{
+				// Unity 2018 and older: hlsl2glsl output, with matrix arithmetic on transposed storage
+				vertexSource = Gles2Converter.Convert(vertexSource, true);
+				fragmentSource = Gles2Converter.Convert(fragmentSource, false);
+			}
+			Stage vertex = ParseStage(vertexSource, "V_");
+			Stage fragment = ParseStage(fragmentSource, "F_");
+			return Generate(vertex, fragment);
+		}
+		finally
+		{
+			allowMatrices = false;
+		}
 	}
+
+	/// <summary>
+	/// Matrix types are only expected in OpenGL ES 2 code, after <see cref="Gles2Converter"/> rewrote their products.
+	/// </summary>
+	[ThreadStatic]
+	private static bool allowMatrices;
 
 	// ---------------------------------------------------------------- sections and preprocessing
 
@@ -455,7 +477,7 @@ internal static partial class GlslToHlsl
 	/// </summary>
 	private static string TranslateCode(string code, IReadOnlyDictionary<string, string> samplers)
 	{
-		if (Regex.IsMatch(code, @"\b(mat[234](x[234])?)\b"))
+		if (!allowMatrices && Regex.IsMatch(code, @"\b(mat[234](x[234])?)\b"))
 		{
 			throw new TranslationException("matrix types");
 		}

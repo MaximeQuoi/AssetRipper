@@ -1,17 +1,19 @@
 using AssetRipper.SourceGenerated.Classes.ClassID_48;
 using AssetRipper.SourceGenerated.Extensions;
 using AssetRipper.SourceGenerated.Extensions.Enums.Shader;
+using AssetRipper.SourceGenerated.Extensions.Enums.Shader.GpuProgramType;
 using AssetRipper.SourceGenerated.Extensions.Enums.Shader.SerializedShader;
 using AssetRipper.SourceGenerated.Subclasses.SerializedPass;
 using AssetRipper.SourceGenerated.Subclasses.SerializedPlayerSubProgram;
 using AssetRipper.SourceGenerated.Subclasses.SerializedProgram;
+using AssetRipper.SourceGenerated.Subclasses.SerializedSubProgram;
 using AssetRipper.SourceGenerated.Subclasses.SerializedSubShader;
 using System.Collections.Concurrent;
 
 namespace AssetRipper.Export.UnityProjects.Shaders.GlslTranslation;
 
 /// <summary>
-/// Rebuilds the programs of a shader from its OpenGL ES 3 code, translated to HLSL.
+/// Rebuilds the programs of a shader from its OpenGL ES code (3, or 2 when the game has no OpenGL ES 3 programs), translated to HLSL.
 /// </summary>
 internal static class GlslShaderTranslator
 {
@@ -36,12 +38,12 @@ internal static class GlslShaderTranslator
 	/// </summary>
 	public static Func<ISerializedPass, string?>? TryCreate(IShader shader)
 	{
-		if (!shader.Has_ParsedForm() || !shader.Platforms.Contains((uint)GPUPlatform.Gles3x))
+		if (!shader.Has_ParsedForm() || GetGlesPlatform(shader) is not GPUPlatform platform)
 		{
 			return null;
 		}
 		string shaderName = shader.ParsedForm.Name.String;
-		Dictionary<int, byte[]> entries = ShaderBlob.ReadEntries(shader, GPUPlatform.Gles3x);
+		Dictionary<int, byte[]> entries = ShaderBlob.ReadEntries(shader, platform);
 		if (entries.Count == 0)
 		{
 			Failures[shaderName] = "blob: " + (ShaderBlob.LastError ?? "no entries");
@@ -57,7 +59,7 @@ internal static class GlslShaderTranslator
 				{
 					continue;
 				}
-				string? code = SelectProgram(shader, pass.ProgVertex, entries);
+				string? code = SelectProgram(shader, pass.ProgVertex, platform, entries);
 				if (code is null)
 				{
 					Failures[shaderName] = $"pass {pass.State.Name_R}: no OpenGL ES program";
@@ -102,13 +104,12 @@ internal static class GlslShaderTranslator
 	/// <summary>
 	/// The combined OpenGL ES source of the simplest variant: fewest keywords, avoiding instancing, shadows, lightmaps and fog.
 	/// </summary>
-	private static string? SelectProgram(IShader shader, ISerializedProgram program, Dictionary<int, byte[]> entries)
+	private static string? SelectProgram(IShader shader, ISerializedProgram program, GPUPlatform platform, Dictionary<int, byte[]> entries)
 	{
 		List<(int Score, string Code)> candidates = [];
-		IEnumerable<ISerializedPlayerSubProgram> subPrograms = program.PlayerSubPrograms.SelectMany(list => list);
-		foreach (ISerializedPlayerSubProgram sub in subPrograms)
+		foreach ((int blobIndex, IReadOnlyList<string> indexedKeywords) in GetSubPrograms(shader, program, platform))
 		{
-			if (sub.GpuProgramType is < 2 or > 5 || !entries.TryGetValue((int)sub.BlobIndex, out byte[]? entry))
+			if (!entries.TryGetValue(blobIndex, out byte[]? entry))
 			{
 				continue;
 			}
@@ -122,12 +123,66 @@ internal static class GlslShaderTranslator
 			{
 				continue;
 			}
-			List<string> keywords = sub.KeywordIndices
-				.Select(k => k < shader.ParsedForm.KeywordNames.Count ? shader.ParsedForm.KeywordNames[k].String : "")
-				.ToList();
+			IReadOnlyList<string> keywords = indexedKeywords.Count > 0 ? indexedKeywords : parsed.Keywords;
 			int score = keywords.Count + 100 * keywords.Count(k => AvoidedKeywords.Any(a => k.StartsWith(a, StringComparison.Ordinal)));
 			candidates.Add((score, code));
 		}
 		return candidates.Count == 0 ? null : candidates.MinBy(c => c.Score).Code;
+	}
+
+	/// <summary>
+	/// OpenGL ES 3 if the shader has it, else OpenGL ES 2, else null.
+	/// </summary>
+	internal static GPUPlatform? GetGlesPlatform(IShader shader)
+	{
+		if (shader.Platforms.Contains((uint)GPUPlatform.Gles3x))
+		{
+			return GPUPlatform.Gles3x;
+		}
+		if (shader.Platforms.Contains((uint)GPUPlatform.Gles20))
+		{
+			return GPUPlatform.Gles20;
+		}
+		return null;
+	}
+
+	/// <summary>
+	/// The sub programs of one platform: blob index and keyword names when the shader stores them by index (Unity 2021.2 and later).
+	/// </summary>
+	/// <remarks>
+	/// Before Unity 2021.2, one list holds the sub programs of every platform, told apart by their program type.
+	/// </remarks>
+	internal static IEnumerable<(int BlobIndex, IReadOnlyList<string> Keywords)> GetSubPrograms(IShader shader, ISerializedProgram program, GPUPlatform platform)
+	{
+		if (program.Has_PlayerSubPrograms())
+		{
+			int index = shader.Platforms.IndexOf((uint)platform);
+			if (index < 0 || index >= program.PlayerSubPrograms.Count)
+			{
+				yield break;
+			}
+			foreach (ISerializedPlayerSubProgram sub in program.PlayerSubPrograms[index])
+			{
+				if (sub.GpuProgramType is < 2 or > 5)
+				{
+					continue;
+				}
+				List<string> keywords = sub.KeywordIndices
+					.Select(k => k < shader.ParsedForm.KeywordNames.Count ? shader.ParsedForm.KeywordNames[k].String : "")
+					.ToList();
+				yield return ((int)sub.BlobIndex, keywords);
+			}
+		}
+		else
+		{
+			UnityVersion version = shader.Collection.Version;
+			foreach (ISerializedSubProgram sub in program.SubPrograms)
+			{
+				if (sub.GetProgramType(version).ToGPUPlatform(shader.Collection.Platform) == platform)
+				{
+					yield return ((int)sub.BlobIndex, []);
+				}
+			}
+		}
 	}
 }
