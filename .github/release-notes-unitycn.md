@@ -12,6 +12,11 @@ Unofficial fork of [AssetRipper](https://github.com/AssetRipper/AssetRipper) 2.0
 - Several manual keys can be given, separated by `;`.
 - Environment variables: `ASSETRIPPER_UNITYCN_KEY`, `ASSETRIPPER_UNITYCN_KEYFILE`.
 
+## Shaders of older Android games (new in 2.0.0-unitycn.11)
+
+- The OpenGL ES shader translation now also works for games built with **Unity 2018 and older** (OpenGL ES 2 programs, as in Hoopa City 2). Their shaders were exported as plain white placeholders; they are now translated from the game's own code, so vertex-colored models, particles and UI keep their look in the editor.
+- To open an Android game made of an APK and an OBB, use *File → Open Files* and select **both files** (not *Open Folder*).
+
 ## Cut folder names restored (new in 2.0.0-unitycn.10)
 
 - Some games cut each folder part of their bundle names to its last characters (`ota+texture@_alliance_fleet` for the folder `ui_alliance_fleet`). In direct export, such a cut name is replaced by the full folder name when exactly one folder in the container paths of the loaded bundles ends with it (`ary_celebration` becomes `ui_anniversary_celebration`). Names with no match, or several, are kept as they are.
